@@ -124,6 +124,13 @@ const escapeHtml = (text) => {
   return div.innerHTML;
 };
 
+const escapeCsvCell = (value) => {
+  let text = String(value ?? '');
+  // Quoting alone does not stop spreadsheet formula evaluation.
+  if (/^[\s\u0000-\u001f]*[=+@-]/.test(text)) text = `'${text}`;
+  return `"${text.replace(/"/g, '""')}"`;
+};
+
 const formatDate = (date) => new Date(date).toLocaleString('id-ID', {
   year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'
 });
@@ -399,11 +406,20 @@ const showToast = (message, type = 'info') => {
   const toast = document.createElement('div');
   toast.className = `toast ${type}`;
   const icons = { success: '✅', error: '❌', warning: '⚠️', info: 'ℹ️' };
-  toast.innerHTML = `
-    <span class="toast-icon">${icons[type] || icons.info}</span>
-    <span class="toast-message">${escapeHtml(message)}</span>
-    <span class="toast-close" onclick="this.parentElement.remove()">✕</span>
-  `;
+  const icon = document.createElement('span');
+  icon.className = 'toast-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.textContent = icons[type] || icons.info;
+  const label = document.createElement('span');
+  label.className = 'toast-message';
+  label.textContent = String(message);
+  const close = document.createElement('button');
+  close.className = 'toast-close';
+  close.type = 'button';
+  close.setAttribute('aria-label', 'Tutup pemberitahuan');
+  close.textContent = '✕';
+  close.addEventListener('click', () => toast.remove());
+  toast.append(icon, label, close);
   container.appendChild(toast);
   setTimeout(() => {
     toast.style.animation = 'fadeOut 0.3s ease-out forwards';
@@ -436,6 +452,8 @@ const cacheElements = () => {
   elements.historyBtn = $('#historyBtn');
   elements.resultsSection = $('#resultsSection');
   elements.resultsGrid = $('#resultsGrid');
+  elements.previewEmpty = $('#previewEmpty');
+  elements.fileInput = $('#fileInput');
   elements.quoteSection = $('#quoteSection');
   elements.quoteText = $('#quoteText');
   elements.quoteAuthor = $('#quoteAuthor');
@@ -462,18 +480,26 @@ const updateCharCount = () => {
 };
 
 const loadSavedData = () => {
+  const preferences = storage.get('gf_prefs', { autoSave: true, sound: true, effects: true });
   const data = storage.get(config.STORAGE_KEY, {
     names: '',
     groupCount: 4,
-    shuffleMode: 'balanced'
+    shuffleMode: 'balanced',
+    autoSave: true,
   });
 
   if (elements.namesInput) elements.namesInput.value = data.names || '';
   if (elements.groupCount) elements.groupCount.value = data.groupCount?.toString() || '4';
   if (elements.shuffleMode) elements.shuffleMode.value = data.shuffleMode || 'balanced';
+  if (elements.autoSaveToggle) elements.autoSaveToggle.checked = preferences.autoSave !== false;
+  if (elements.soundToggle) elements.soundToggle.checked = preferences.sound !== false;
+  if (elements.emojiToggle) elements.emojiToggle.checked = preferences.effects !== false;
+  audio.setEnabled(preferences.sound !== false);
+  effects.setEnabled(preferences.effects !== false);
 };
 
 const saveData = () => {
+  if (elements.autoSaveToggle && !elements.autoSaveToggle.checked) return;
   storage.set(config.STORAGE_KEY, {
     names: elements.namesInput?.value || '',
     groupCount: parseInt(elements.groupCount?.value) || 4,
@@ -492,10 +518,11 @@ const loadSampleData = () => {
   ];
   if (elements.namesInput) {
     elements.namesInput.value = samples.join('\n');
+    clearResultPreview();
     audio.click();
     updateCharCount();
     saveData();
-    showToast('Sample data loaded', 'success');
+    showToast('Daftar contoh dimuat', 'success');
   }
 };
 
@@ -504,6 +531,7 @@ const pasteFromClipboard = async () => {
     const text = await navigator.clipboard.readText();
     if (elements.namesInput) {
       elements.namesInput.value = text;
+      clearResultPreview();
       updateCharCount();
       saveData();
       showToast('Data berhasil di-paste', 'success');
@@ -514,24 +542,7 @@ const pasteFromClipboard = async () => {
 };
 
 const importFromFile = () => {
-  const input = document.createElement('input');
-  input.type = 'file';
-  input.accept = '.txt,.csv';
-  input.onchange = (e) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      if (elements.namesInput && event.target?.result) {
-        elements.namesInput.value = event.target.result;
-        updateCharCount();
-        saveData();
-        showToast('File berhasil diimport', 'success');
-      }
-    };
-    reader.readAsText(file);
-  };
-  input.click();
+  elements.fileInput?.click();
 };
 
 const adjustGroupCount = (delta) => {
@@ -539,6 +550,7 @@ const adjustGroupCount = (delta) => {
   const newValue = parseInt(elements.groupCount.value) + delta;
   if (newValue >= 2 && newValue <= 50) {
     elements.groupCount.value = newValue.toString();
+    clearResultPreview();
     audio.click();
     saveData();
   } else {
@@ -548,6 +560,7 @@ const adjustGroupCount = (delta) => {
 };
 
 const displayResults = (groups) => {
+  if (elements.previewEmpty) elements.previewEmpty.hidden = true;
   // Show quote
   const quote = getRandomQuote();
   if (elements.quoteText && elements.quoteAuthor) {
@@ -612,6 +625,18 @@ const displayResults = (groups) => {
   }, 400);
 
   saveData();
+};
+
+const clearResultPreview = () => {
+  state.currentGroups = [];
+  if (elements.quoteSection) elements.quoteSection.hidden = true;
+  if (elements.resultsSection) {
+    elements.resultsSection.hidden = true;
+    elements.resultsSection.classList.remove('visible');
+  }
+  if (elements.previewEmpty) elements.previewEmpty.hidden = false;
+  if (elements.exportBtn) elements.exportBtn.disabled = true;
+  if (elements.exportPdfBtn) elements.exportPdfBtn.disabled = true;
 };
 
 const handleShuffle = async () => {
@@ -748,12 +773,13 @@ const handleExport = () => {
   
   audio.click();
 
-  let csv = 'Kelompok,Nama Anggota\n';
+  const rows = [['Kelompok', 'Nama Anggota']];
   state.currentGroups.forEach((group, i) => {
     group.forEach((member) => {
-      csv += `Kelompok ${i + 1},"${member}"\n`;
+      rows.push([`Kelompok ${i + 1}`, member]);
     });
   });
+  const csv = rows.map((row) => row.map(escapeCsvCell).join(',')).join('\r\n');
 
   const blob = new Blob([csv], { type: 'text/csv' });
   const url = URL.createObjectURL(blob);
@@ -806,12 +832,8 @@ const handleClear = () => {
 
   if (elements.namesInput) elements.namesInput.value = '';
   if (elements.groupCount) elements.groupCount.value = '4';
-  if (elements.resultsSection) elements.resultsSection.hidden = true;
+  clearResultPreview();
   if (elements.quoteSection) elements.quoteSection.hidden = true;
-  if (elements.exportBtn) elements.exportBtn.disabled = true;
-  if (elements.exportPdfBtn) elements.exportPdfBtn.disabled = true;
-
-  state.currentGroups = [];
   updateCharCount();
   storage.remove(config.STORAGE_KEY);
   showToast('✅ Data berhasil direset', 'success');
@@ -825,8 +847,10 @@ const toggleTheme = () => {
 
   const themeIcon = elements.themeToggle?.querySelector('.icon');
   if (themeIcon) themeIcon.textContent = newValue ? '☀️' : '🌙';
+  elements.themeToggle?.setAttribute('aria-label', newValue ? 'Aktifkan mode terang' : 'Aktifkan mode gelap');
+  storage.set('gf_theme', newValue ? 'dark' : 'light');
 
-  showToast(`Theme ${newValue ? 'Dark' : 'Light'} diaktifkan`, 'success');
+  showToast(`Mode ${newValue ? 'gelap' : 'terang'} aktif`, 'success');
 };
 
 const toggleHistory = () => {
@@ -838,27 +862,39 @@ const toggleHistory = () => {
 };
 
 const renderHistory = () => {
-  const history = storage.get(config.HISTORY_KEY, []);
+  const savedHistory = storage.get(config.HISTORY_KEY, []);
+  const history = Array.isArray(savedHistory) ? savedHistory : [];
   if (!elements.historyContent) return;
 
   if (history.length === 0) {
-    elements.historyContent.innerHTML = '<p style="text-align:center;color:var(--text-muted);padding:20px;">Belum ada riwayat</p>';
+    const empty = document.createElement('p');
+    empty.className = 'history-empty';
+    empty.textContent = 'Belum ada riwayat';
+    elements.historyContent.replaceChildren(empty);
     return;
   }
 
-  elements.historyContent.innerHTML = history
-    .map(
-      (item) => `
-        <div class="history-item">
-          <div class="history-item-header">
-            <span class="history-date">${formatDate(item.timestamp)}</span>
-            <span class="history-groups">${item.groupCount} Kelompok</span>
-          </div>
-          <div class="history-names">${escapeHtml(item.names)}</div>
-        </div>
-      `
-    )
-    .join('');
+  const entries = history.map((item) => {
+    const entry = document.createElement('div');
+    entry.className = 'history-item';
+    const header = document.createElement('div');
+    header.className = 'history-item-header';
+    const date = document.createElement('span');
+    date.className = 'history-date';
+    const timestamp = Date.parse(item?.timestamp);
+    date.textContent = Number.isFinite(timestamp) ? formatDate(timestamp) : 'Tanggal tidak tersedia';
+    const groups = document.createElement('span');
+    groups.className = 'history-groups';
+    const groupCount = Number(item?.groupCount);
+    groups.textContent = `${Number.isFinite(groupCount) && groupCount >= 0 ? groupCount : 0} Kelompok`;
+    header.append(date, groups);
+    const names = document.createElement('div');
+    names.className = 'history-names';
+    names.textContent = String(item?.names ?? '');
+    entry.append(header, names);
+    return entry;
+  });
+  elements.historyContent.replaceChildren(...entries);
 };
 
 const clearHistory = () => {
@@ -884,11 +920,20 @@ const setupEventListeners = () => {
 
   // Inputs
   elements.namesInput?.addEventListener('input', debounce(() => { 
+    clearResultPreview();
     updateCharCount(); 
     saveData(); 
   }, 300));
-  elements.groupCount?.addEventListener('change', saveData);
-  elements.shuffleMode?.addEventListener('change', saveData);
+  elements.groupCount?.addEventListener('change', () => {
+    const value = Math.max(2, Math.min(50, Number(elements.groupCount.value) || 4));
+    elements.groupCount.value = value;
+    clearResultPreview();
+    saveData();
+  });
+  elements.shuffleMode?.addEventListener('change', () => {
+    clearResultPreview();
+    saveData();
+  });
 
   // Stepper
   elements.increaseGroups?.addEventListener('click', () => adjustGroupCount(1));
@@ -897,15 +942,38 @@ const setupEventListeners = () => {
   // Toggles
   elements.soundToggle?.addEventListener('change', (e) => {
     audio.setEnabled(e.target.checked);
+    storage.set('gf_prefs', { ...storage.get('gf_prefs', {}), sound: e.target.checked });
   });
   elements.emojiToggle?.addEventListener('change', (e) => {
     effects.setEnabled(e.target.checked);
+    storage.set('gf_prefs', { ...storage.get('gf_prefs', {}), effects: e.target.checked });
+  });
+  elements.autoSaveToggle?.addEventListener('change', (e) => {
+    storage.set('gf_prefs', { ...storage.get('gf_prefs', {}), autoSave: e.target.checked });
+    if (e.target.checked) saveData();
+    else storage.remove(config.STORAGE_KEY);
   });
 
   // Utility buttons
   elements.sampleDataBtn?.addEventListener('click', loadSampleData);
   elements.pasteBtn?.addEventListener('click', pasteFromClipboard);
   elements.importBtn?.addEventListener('click', importFromFile);
+  elements.fileInput?.addEventListener('change', (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (!elements.namesInput || typeof reader.result !== 'string') return;
+      elements.namesInput.value = reader.result;
+      clearResultPreview();
+      updateCharCount();
+      saveData();
+      showToast('Daftar berhasil diimpor', 'success');
+    };
+    reader.onerror = () => showToast('File tidak bisa dibaca', 'error');
+    reader.readAsText(file);
+    event.target.value = '';
+  });
 
   // Header
   elements.themeToggle?.addEventListener('click', toggleTheme);
@@ -945,10 +1013,15 @@ const hideLoadingScreen = () => {
 // ============================================
 const init = () => {
   cacheElements();
+  const savedTheme = storage.get('gf_theme', 'light');
+  document.documentElement.setAttribute('data-theme', savedTheme === 'dark' ? 'dark' : 'light');
   loadSavedData();
   setupEventListeners();
   effects.init();
   updateCharCount();
+  const themeIcon = elements.themeToggle?.querySelector('.icon');
+  if (themeIcon) themeIcon.textContent = savedTheme === 'dark' ? '☀️' : '🌙';
+  elements.themeToggle?.setAttribute('aria-label', savedTheme === 'dark' ? 'Aktifkan mode terang' : 'Aktifkan mode gelap');
   hideLoadingScreen();
   console.log('🎲 Groupify initialized (Smart & Fair version)');
 };
